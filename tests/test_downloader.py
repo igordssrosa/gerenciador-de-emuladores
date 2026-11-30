@@ -1,4 +1,5 @@
 """Testes offline do downloader (não usam a internet). Rodar: python -m unittest discover tests"""
+import hashlib
 import tempfile
 import unittest
 import zipfile
@@ -26,7 +27,7 @@ class DownloaderTests(unittest.TestCase):
 
     def _install(self, emu, builder):
         """Roda ensure_emulator com um download_file falso que cria o pacote com `builder`."""
-        def fake_download(file_id, dest, on_progress=None, cancel=None):
+        def fake_download(file_id, dest, on_progress=None, cancel=None, sha256=""):
             builder(dest)
             return dest
         with mock.patch.object(downloader, "download_file", fake_download):
@@ -55,6 +56,64 @@ class DownloaderTests(unittest.TestCase):
         with self.assertRaises(downloader.DownloadError):
             self._install(fake_emulator(), build)
         self.assertFalse((self.tmp / "fora.txt").exists())
+
+    def _zip_with(self, dest, entries):
+        with zipfile.ZipFile(dest, "w") as z:
+            for item in entries:
+                z.writestr(*item) if isinstance(item, tuple) else z.writestr(item, "x")
+
+    def test_zip_com_nome_suspeito_e_bloqueado(self):
+        for nome in ("emu.exe:fluxo", "C:/fora.txt", ".." + chr(92) + "fora.txt"):
+            with self.subTest(nome=nome), self.assertRaises(downloader.DownloadError):
+                self._install(fake_emulator(), lambda dest, n=nome: self._zip_with(dest, ["emu.exe", n]))
+            self.assertFalse(downloader.emulator_dir(fake_emulator()).exists())
+
+    def test_zip_com_link_simbolico_e_bloqueado(self):
+        def build(dest):
+            link = zipfile.ZipInfo("atalho")
+            link.external_attr = 0o120777 << 16   # modo "symlink" do Unix
+            self._zip_with(dest, ["emu.exe", (link, "C:/Windows")])
+        with self.assertRaises(downloader.DownloadError) as ctx:
+            self._install(fake_emulator(), build)
+        self.assertIn("link", str(ctx.exception))
+
+    def test_7z_com_link_simbolico_e_bloqueado(self):
+        with self.assertRaises(downloader.DownloadError):
+            downloader._check_archive(["emu.exe", "atalho"], 10, ["atalho"], self.tmp / "alvo")
+
+    def test_pacote_grande_demais_e_bloqueado(self):
+        def build(dest):
+            self._zip_with(dest, [("emu.exe", "x" * 5000)])
+        with mock.patch.object(downloader, "MAX_EXTRACT_BYTES", 1000):   # teto pequeno só para o teste
+            with self.assertRaises(downloader.DownloadError) as ctx:
+                self._install(fake_emulator(), build)
+        self.assertIn("grande demais", str(ctx.exception))
+        with mock.patch.object(downloader, "MAX_EXTRACT_FILES", 2):
+            with self.assertRaises(downloader.DownloadError):
+                self._install(fake_emulator(), lambda dest: self._zip_with(dest, ["emu.exe", "a", "b"]))
+        self.assertFalse(downloader.emulator_dir(fake_emulator()).exists())   # nada foi extraído
+
+    def test_pacote_de_tamanho_normal_passa(self):
+        self.assertTrue(self._install(fake_emulator(), lambda dest: self._zip_with(dest, ["emu.exe", "a.dll"])).is_file())
+
+    def _fake_gdown(self, content: bytes):
+        def fake(id, output, **kw):
+            Path(output).write_bytes(content)
+            return output
+        return mock.patch("gdown.download", side_effect=fake)
+
+    def test_download_confere_o_hash_do_catalogo(self):
+        dados = b"conteudo do emulador"
+        certo = hashlib.sha256(dados).hexdigest()
+        with self._fake_gdown(dados):
+            ok = downloader.download_file("abc", self.tmp / "ok.bin", sha256=certo.upper())
+            self.assertEqual(ok.read_bytes(), dados)
+            downloader.download_file("abc", self.tmp / "sem-hash.bin")   # sem hash no catálogo: como antes
+            with self.assertRaises(downloader.DownloadError) as ctx:
+                downloader.download_file("abc", self.tmp / "ruim.bin", sha256="0" * 64)
+        self.assertIn("não confere", str(ctx.exception))
+        self.assertFalse((self.tmp / "ruim.bin").exists())                # arquivo trocado nunca chega ao destino
+        self.assertEqual([p.name for p in self.tmp.glob(".dl-*")], [])    # e não deixa sobra
 
     def test_pacote_sem_executavel_nao_instala(self):
         def build(dest):

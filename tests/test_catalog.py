@@ -8,6 +8,35 @@ def emu(**extra):
     return {"emulators": [{"id": "e", "name": "E", "executable": "e.exe", "args": ["{rom}"], **extra}]}
 
 
+BS = chr(92)   # uma barra invertida
+HASH = "ab" * 32   # um SHA-256 válido (64 caracteres hexadecimais)
+
+
+class SegurancaDoCatalogoTests(unittest.TestCase):
+    def test_executable_so_pode_ser_relativo_a_pasta_do_emulador(self):
+        for ok in ("mGBA.exe", "bin/emu.exe", BS.join(["bin", "emu.exe"]), "a.b/c.exe"):
+            with self.subTest(ok=ok):
+                self.assertEqual(catalog.parse(emu(executable=ok)).emulators[0].executable, ok)
+        for ruim in (BS.join(["C:", "Windows", "System32", "cmd.exe"]), "C:/Windows/System32/cmd.exe",
+                     BS * 2 + BS.join(["servidor", "pasta", "x.exe"]),
+                     "/usr/bin/x", BS + "x.exe", "C:x.exe", BS.join(["..", "..", "evil.exe"]), "a/../../evil.exe",
+                     "", None, 5):
+            with self.subTest(ruim=ruim), self.assertRaises(catalog.CatalogError):
+                catalog.parse(emu(executable=ruim))
+
+    def test_sha256_opcional_e_validado(self):
+        e = catalog.parse(emu(download={"file_id": "x", "sha256": HASH.upper()},
+                              games=[{"id": "g", "title": "G", "rom": {"file_id": "y", "filename": "g.gba", "sha256": HASH}}]
+                              )).emulators[0]
+        self.assertEqual(e.download_sha256, HASH)           # guardado em minúsculas
+        self.assertEqual(e.games[0].rom_sha256, HASH)
+        sem = catalog.parse(emu(download={"file_id": "x"})).emulators[0]
+        self.assertEqual(sem.download_sha256, "")           # sem hash = não confere (como antes)
+        for ruim in ("abc", "z" * 64, HASH + "0", 123):
+            with self.subTest(ruim=ruim), self.assertRaises(catalog.CatalogError):
+                catalog.parse(emu(download={"file_id": "x", "sha256": ruim}))
+
+
 class CatalogTests(unittest.TestCase):
     def test_window_mode_padrao_e_borderless(self):
         self.assertEqual(catalog.parse(emu()).emulators[0].window_mode, "default")

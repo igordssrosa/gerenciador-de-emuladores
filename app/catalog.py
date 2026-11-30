@@ -8,7 +8,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from . import controls as keymap, paths, settings
 
@@ -25,6 +25,7 @@ class Game:
     rom_file_id: str
     rom_filename: str
     cover_file_id: str
+    rom_sha256: str = ""   # opcional: se vier, o download é conferido contra ele
 
 
 @dataclass
@@ -70,6 +71,8 @@ class Emulator:
     state_args: list[str] = field(default_factory=list)
     # Teclas do emulador (popup "Controles"). Opcional: sem isso o emulador não tem o botão.
     controls: Controls | None = None
+    # SHA-256 opcional do pacote do emulador: se vier, o download é conferido contra ele.
+    download_sha256: str = ""
 
 
 @dataclass
@@ -101,12 +104,39 @@ def _check_id(value: str, where: str) -> str:
     return value
 
 
+def _unsafe_path(name: str) -> bool:
+    """True se o caminho sai da pasta do emulador: vazio, absoluto, com letra de unidade, começando por
+    barra ou com "..". Usa as regras do Windows, que entendem tanto a barra normal quanto a invertida."""
+    p = PureWindowsPath(name)
+    return not name or bool(p.drive or p.root) or p.is_absolute() or ".." in p.parts
+
+
 def _check_setup_files(files: dict, where: str) -> dict[str, str]:
     for name in files:
-        p = Path(name)
-        if p.is_absolute() or ".." in p.parts:
+        if _unsafe_path(str(name)):
             raise CatalogError(f"setup_files do {where} tem caminho inválido: '{name}'.")
     return {str(k): str(v) for k, v in files.items()}
+
+
+def _check_executable(value, where: str) -> str:
+    """O executável é aberto pelo app, então tem de ficar dentro da pasta do emulador (nada de C:/... ou ../)."""
+    if not isinstance(value, str) or _unsafe_path(value):
+        raise CatalogError(f"executable do {where} tem caminho inválido: '{value}' "
+                           "(use um caminho relativo à pasta do emulador).")
+    return value
+
+
+_SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _sha256_field(d: dict, key: str, where: str) -> str:
+    """Hash SHA-256 opcional de um arquivo do Drive (em minúsculas). Vazio = não conferir."""
+    value = d.get(key, {}).get("sha256", "")
+    if value in ("", None):
+        return ""
+    if not isinstance(value, str) or not _SHA256.match(value):
+        raise CatalogError(f"sha256 de {key} em {where} inválido (precisa de 64 caracteres de 0 a 9 e a a f).")
+    return value.lower()
 
 
 def _check_window_mode(value: str, where: str) -> str:
@@ -153,6 +183,7 @@ def parse(raw: dict) -> Catalog:
                 rom_file_id=_file_id(g, "rom", gwhere),
                 rom_filename=filename,
                 cover_file_id=_file_id(g, "cover", gwhere),
+                rom_sha256=_sha256_field(g, "rom", gwhere),
             ))
         emulators.append(Emulator(
             id=eid,
@@ -161,7 +192,8 @@ def parse(raw: dict) -> Catalog:
             icon_file_id=_file_id(e, "icon", where),
             download_file_id=_file_id(e, "download", where),
             download_type=e.get("download", {}).get("type", "zip"),
-            executable=_req(e, "executable", where),
+            download_sha256=_sha256_field(e, "download", where),
+            executable=_check_executable(_req(e, "executable", where), where),
             args=args,
             rom_extensions=[x.lower() for x in e.get("rom_extensions", [])],
             save_extensions=[x.lower() for x in e.get("save_extensions", [])],
