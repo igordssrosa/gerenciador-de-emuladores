@@ -27,7 +27,7 @@ O Gerenciador de Emuladores reúne em uma única janela os emuladores e os jogos
 | **Biblioteca**                | Jogos em blocos ou em lista, com capas, filtros (todos, prontos, não baixados) e busca por nome.    |
 | **Tema claro e escuro**       | Segue o tema do Windows e pode ser trocado pelo menu lateral.                                       |
 | **Uso offline**               | Mantém uma cópia local da lista de jogos e usa o que já foi baixado.                                |
-| **Atualização com um clique** | Avisa quando há versão nova e atualiza sem sair do app.                                             |
+| **Atualização com um clique** | Avisa quando há versão nova, confere a integridade do instalador e atualiza sem sair do app.        |
 | **Sem dependências**          | Instalador por usuário, sem privilégios de administrador e sem precisar de Python.                  |
 
 <div align="center">
@@ -41,7 +41,7 @@ O Gerenciador de Emuladores reúne em uma única janela os emuladores e os jogos
 
 **Requisitos:** Windows 10 ou 11 e conexão com a internet para os downloads.
 
-1. Baixe o `Instalar-GerenciadorEmuladores-X.Y.Z.exe` na página de [Releases](https://github.com/igordssrosa/gerenciador-de-emuladores/releases/latest).
+1. Baixe o `Instalar-GerenciadorEmuladores-X.Y.Z.exe` na página de [Releases](https://github.com/igordssrosa/gerenciador-de-emuladores/releases/latest). Ao lado dele há um arquivo `.sha256`, usado para [conferir se o download está íntegro](#conferir-o-download) (opcional).
 2. Execute o instalador. Ele instala apenas para o seu usuário e não pede senha de administrador.
 3. Abra o app pelo atalho da área de trabalho ou do menu Iniciar.
 
@@ -53,6 +53,23 @@ Também há o `GerenciadorEmuladores.exe` avulso, que roda sem instalação.
 <br>
 
 O aviso do SmartScreen aparece para programas novos que não possuem assinatura digital. Clique em **Mais informações** e depois em **Executar assim mesmo**. Todo o código-fonte está neste repositório para consulta.
+
+</details>
+
+<a id="conferir-o-download"></a>
+
+<details>
+<summary><b>Quero conferir se o arquivo baixado está íntegro</b></summary>
+
+<br>
+
+Cada release traz, ao lado do instalador, um arquivo `Instalar-GerenciadorEmuladores-X.Y.Z.exe.sha256` com a "impressão digital" (SHA-256) do instalador. Para conferir, abra o PowerShell na pasta onde o arquivo foi baixado e rode:
+
+```powershell
+Get-FileHash Instalar-GerenciadorEmuladores-X.Y.Z.exe -Algorithm SHA256
+```
+
+O valor mostrado em `Hash` deve ser igual ao que está dentro do arquivo `.sha256` (maiúsculas e minúsculas não fazem diferença). Se for diferente, não execute o instalador e baixe-o de novo pela página de [Releases](https://github.com/igordssrosa/gerenciador-de-emuladores/releases/latest).
 
 </details>
 
@@ -80,7 +97,9 @@ Confira se há conexão com a internet e use **Atualizar catálogo** no menu lat
 
 Quando existe uma versão nova, aparece o botão **Nova versão** no menu lateral. Ao clicar e confirmar, o app baixa a atualização, fecha, instala por cima e abre de novo sozinho. Seus jogos, saves e save states não são mexidos.
 
-Se houver um jogo aberto no emulador, o app pede para fechá-lo antes de atualizar. Se preferir, instale a versão nova manualmente: basta rodar o `Instalar-GerenciadorEmuladores-X.Y.Z.exe` por cima do atual.
+Antes de instalar, o app confere a integridade da atualização: ele só a instala se o arquivo baixado for exatamente o que foi publicado na release. Se a conferência falhar, ou se a versão não trouxer o arquivo de verificação, o app avisa e não instala nada.
+
+Se houver um jogo aberto no emulador, o app pede para fechá-lo antes de atualizar. Se preferir (ou se a atualização automática for recusada), instale a versão nova manualmente: baixe o `Instalar-GerenciadorEmuladores-X.Y.Z.exe` na página de [Releases](https://github.com/igordssrosa/gerenciador-de-emuladores/releases/latest) e rode-o por cima do atual.
 
 ## Seus dados
 
