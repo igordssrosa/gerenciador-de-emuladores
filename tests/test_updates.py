@@ -1,7 +1,9 @@
 """Testes da atualização pelo GitHub (sem internet: o download é simulado)."""
+import hashlib
 import io
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -36,8 +38,23 @@ class UpdatesTests(unittest.TestCase):
         self.addCleanup(p.stop)
         self.tmp = Path(tmp)
 
-    def download(self, data: bytes, **fake):
-        with mock.patch.object(updates.urllib.request, "urlopen", return_value=FakeResponse(data, **fake)):
+    def download(self, data: bytes, sha: str | None = None, sha_text: str | None = None,
+                 sha_error: Exception | None = None, sha_host: str = "https://objects.githubusercontent.com/s",
+                 **fake):
+        """Baixa com o GitHub simulado: o instalador e o arquivo .sha256 (que, por padrão, traz o hash certo)."""
+        digest = hashlib.sha256(data).hexdigest() if sha is None else sha
+        self.requested = []
+
+        def fake_urlopen(req, timeout=None):
+            self.requested.append(req.full_url)
+            if req.full_url.endswith(".sha256"):
+                if sha_error:
+                    raise sha_error
+                return FakeResponse((sha_text if sha_text is not None else f"{digest}  {NAME}" + chr(10)).encode(),
+                                    final_url=sha_host)
+            return FakeResponse(data, **fake)
+
+        with mock.patch.object(updates.urllib.request, "urlopen", fake_urlopen):
             return updates.download_installer(URL, NAME)
 
     def test_compara_versoes(self):
@@ -68,6 +85,30 @@ class UpdatesTests(unittest.TestCase):
             updates.download_installer("https://exemplo.com/" + NAME, NAME)
         with self.assertRaises(updates.UpdateError):
             updates.download_installer(URL, "malware.exe")
+
+    def test_aceita_arquivo_sha256_so_com_o_hash(self):
+        data = b"MZ" + b"x" * 50
+        self.assertTrue(self.download(data, sha_text=hashlib.sha256(data).hexdigest().upper() + chr(10)).is_file())
+
+    def test_recusa_instalador_com_hash_diferente(self):
+        with self.assertRaises(updates.UpdateError):
+            self.download(b"MZ" + b"x" * 50, sha="0" * 64)   # instalador trocado: o hash publicado não bate
+        self.assertEqual(list((self.tmp / "GerenciadorEmuladores-update").iterdir()), [])   # nada fica no disco
+
+    def test_recusa_release_sem_arquivo_sha256(self):
+        err = urllib.error.HTTPError(URL + ".sha256", 404, "Not Found", {}, None)
+        with self.assertRaises(updates.UpdateError):
+            self.download(b"MZ" + b"x" * 50, sha_error=err)
+        self.assertEqual(self.requested, [URL + ".sha256"])   # nem chegou a baixar o instalador
+
+    def test_recusa_arquivo_sha256_invalido(self):
+        for lixo in ("", "isto não é um hash", "abc123", "a" * 128):   # 128 = hash com o dobro do tamanho
+            with self.subTest(lixo=lixo[:12]), self.assertRaises(updates.UpdateError):
+                self.download(b"MZ" + b"x" * 50, sha_text=lixo)
+
+    def test_recusa_arquivo_sha256_de_outro_dominio(self):
+        with self.assertRaises(updates.UpdateError):
+            self.download(b"MZ" + b"x" * 50, sha_host="https://site-estranho.com/a.sha256")
 
     def test_recusa_redirecionamento_para_outro_dominio(self):
         with self.assertRaises(updates.UpdateError):

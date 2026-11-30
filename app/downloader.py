@@ -3,6 +3,7 @@
 Tudo aqui é independente da interface: quem chama passa um `on_progress(stage, done, total)`
 e, opcionalmente, um threading.Event (`cancel`) para interromper.
 """
+import hashlib
 import re
 import shutil
 import tempfile
@@ -80,9 +81,19 @@ def friendly_download_error(exc: Exception) -> str:
         return "Sem conexão com a internet (ou o Drive está fora do ar). Confira a rede e tente de novo."
     return f"Não consegui baixar do Drive: {scrub(str(exc))}"
 
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def download_file(file_id: str, dest: Path, on_progress: Callable[[int, "int | None"], None] | None = None,
-                  cancel: threading.Event | None = None) -> Path:
-    """Baixa um arquivo do Drive para `dest`. Só aparece em `dest` se terminar com sucesso."""
+                  cancel: threading.Event | None = None, sha256: str = "") -> Path:
+    """Baixa um arquivo do Drive para `dest`. Só aparece em `dest` se terminar com sucesso.
+    Com `sha256` (vindo do catálogo), o arquivo só é aceito se o hash bater: protege contra um arquivo
+    trocado no Drive ou corrompido no caminho."""
     if not file_id:
         raise DownloadError("Esse item ainda não tem ID do Drive no catálogo.")
     import gdown  # import tardio: abrir o app não depende da rede
@@ -103,18 +114,39 @@ def download_file(file_id: str, dest: Path, on_progress: Callable[[int, "int | N
             raise DownloadError(friendly_download_error(exc)) from exc
         if not result or not tmp_file.is_file() or tmp_file.stat().st_size == 0:
             raise DownloadError("O Drive não entregou o arquivo (link privado ou sem internet?).")
+        if sha256 and file_sha256(tmp_file) != sha256.lower():
+            raise DownloadError("O arquivo baixado não confere com o esperado (hash diferente), então não foi "
+                                "usado. Tente de novo; se continuar, o arquivo no Drive pode ter sido trocado.")
         shutil.move(str(tmp_file), str(dest))
     return dest
 
 
 # ---------- extração ----------
 
+# Limites da extração: um emulador tem alguns MB; o teto só existe para um pacote malicioso (zip bomb)
+# não encher o disco. Se um emulador legítimo passar disso, aumente aqui.
+MAX_EXTRACT_BYTES = 2 * 1024 ** 3   # 2 GiB descompactado
+MAX_EXTRACT_FILES = 20_000
+
+
 def _check_members(names: list[str], target: Path) -> None:
     """Protege contra 'zip slip': nenhum arquivo pode sair da pasta de destino."""
     root = target.resolve()
     for name in names:
-        if not (root / name).resolve().is_relative_to(root):
+        # ":" no nome (Windows) abriria um "fluxo alternativo" de arquivo ou uma unidade (C:...)
+        if ":" in name or not (root / name).resolve().is_relative_to(root):
             raise DownloadError(f"Arquivo compactado suspeito (caminho fora da pasta): {name}")
+
+
+def _check_archive(names: list[str], total_bytes: int, symlinks: list[str], target: Path) -> None:
+    """Confere o pacote inteiro ANTES de extrair qualquer coisa."""
+    _check_members(names, target)
+    if symlinks:
+        # um atalho (symlink) dentro do pacote poderia fazer um arquivo seguinte cair fora da pasta
+        raise DownloadError(f"Arquivo compactado suspeito (contém atalho/link): {symlinks[0]}")
+    if len(names) > MAX_EXTRACT_FILES or total_bytes > MAX_EXTRACT_BYTES:
+        raise DownloadError("O pacote é grande demais para ser um emulador "
+                            f"({len(names)} arquivos, {total_bytes // 1024 ** 2} MB descompactado).")
 
 
 def extract_archive(archive: Path, target: Path, kind: str) -> None:
@@ -123,12 +155,16 @@ def extract_archive(archive: Path, target: Path, kind: str) -> None:
     try:
         if kind == "zip":
             with zipfile.ZipFile(archive) as z:
-                _check_members(z.namelist(), target)
+                infos = z.infolist()
+                links = [i.filename for i in infos if (i.external_attr >> 16) & 0o170000 == 0o120000]
+                _check_archive([i.filename for i in infos], sum(i.file_size for i in infos), links, target)
                 z.extractall(target)
         elif kind == "7z":
             import py7zr
             with py7zr.SevenZipFile(archive) as z:
-                _check_members(z.getnames(), target)
+                entries = list(z.files)
+                links = [f.filename for f in entries if f.is_symlink or f.is_junction]
+                _check_archive(z.getnames(), sum(f.uncompressed or 0 for f in entries), links, target)
                 z.extractall(target)
         else:
             raise DownloadError(f"Tipo de arquivo não suportado no catálogo: '{kind}' (use zip ou 7z).")
@@ -172,7 +208,8 @@ def ensure_emulator(emu: Emulator, on_progress: ProgressCallback | None = None,
                                          ignore_cleanup_errors=True) as tmp:
             archive = Path(tmp) / f"emulator.{emu.download_type}"
             download_file(emu.download_file_id, archive,
-                          (lambda d, t: on_progress("emulador", d, t)) if on_progress else None, cancel)
+                          (lambda d, t: on_progress("emulador", d, t)) if on_progress else None, cancel,
+                          sha256=emu.download_sha256)
             if on_progress:
                 on_progress("extraindo", 0, None)
             extract_archive(archive, staging, emu.download_type)
@@ -197,7 +234,8 @@ def ensure_rom(game: Game, on_progress: ProgressCallback | None = None,
     dest = rom_path(game)
     if not dest.is_file():
         download_file(game.rom_file_id, dest,
-                      (lambda d, t: on_progress("rom", d, t)) if on_progress else None, cancel)
+                      (lambda d, t: on_progress("rom", d, t)) if on_progress else None, cancel,
+                      sha256=game.rom_sha256)
     return dest
 
 

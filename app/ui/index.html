@@ -4,16 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gerenciador de Emuladores</title>
+  <!-- CSP: só código e arquivos do próprio app. Nada de script inline, de internet ou de eval; imagens só
+       do app ou embutidas (data:). style-src libera estilo inline porque a interface usa style="--hue:..". -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="style.css">
-  <script>
-    /* Define o tema antes de a página aparecer (evita piscar): escolha salva, senão o tema do Windows. */
-    (function () {
-      var saved = null;
-      try { saved = localStorage.getItem("theme"); } catch (e) {}
-      var dark = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-      document.documentElement.dataset.theme = dark ? "dark" : "light";
-    })();
-  </script>
+  <script src="theme.js"></script>
 </head>
 <body>
   <div class="app">
